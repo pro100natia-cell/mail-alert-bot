@@ -111,8 +111,8 @@ def check_unseen_emails() -> list[dict]:
             if status != "OK" or not messages[0]:
                 continue
 
-            nums = messages[0].split()
-            logging.info(f"Found {len(nums)} unseen email(s) in {folder}")
+            nums = messages[0].split()[-15:]
+logging.info(f"Checking latest {len(nums)} unseen email(s) in {folder}")
 
             for num in nums:
                 _, msg_data = mail.fetch(num, fetch_query)
