@@ -111,8 +111,8 @@ def check_unseen_emails() -> list[dict]:
             if status != "OK" or not messages[0]:
                 continue
 
-                     nums = messages[0].split()[-15:]
-                     logging.info(f"Checking latest {len(nums)} unseen email(s) in {folder}")
+            nums = messages[0].split()[-15:]
+            logging.info(f"Checking latest {len(nums)} unseen email(s) in {folder}")
 
             for num in nums:
                 _, msg_data = mail.fetch(num, fetch_query)
@@ -142,10 +142,10 @@ def check_unseen_emails() -> list[dict]:
 
 async def send_telegram_alert(alert: dict):
     if not BOT_TOKEN:
-        logging.error("BOT_TOKEN is empty! Add BOT_TOKEN in BotHost environment variables.")
+        logging.error("BOT_TOKEN is empty!")
         return
     if not CHAT_IDS:
-        logging.error("ALERT_CHAT_IDS is empty! Add ALERT_CHAT_IDS in BotHost environment variables.")
+        logging.error("ALERT_CHAT_IDS is empty!")
         return
 
     sender_safe = html.escape(alert["sender"])
