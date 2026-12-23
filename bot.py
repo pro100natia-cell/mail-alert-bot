@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-BOT_TOKEN = os.getenv("BOT_TOKEN")
+BOT_TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or os.getenv("TOKEN")
 IMAP_SERVER = os.getenv("IMAP_SERVER", "imap." + "gmail.com")
 EMAIL_LOGIN = os.getenv("EMAIL_LOGIN")
 EMAIL_PASSWORD = os.getenv("EMAIL_APP_PASSWORD")
@@ -111,7 +111,10 @@ def check_unseen_emails() -> list[dict]:
             if status != "OK" or not messages[0]:
                 continue
 
-            for num in messages[0].split():
+            nums = messages[0].split()
+            logging.info(f"Found {len(nums)} unseen email(s) in {folder}")
+
+            for num in nums:
                 _, msg_data = mail.fetch(num, fetch_query)
                 for response_part in msg_data:
                     if isinstance(response_part, tuple):
@@ -138,6 +141,13 @@ def check_unseen_emails() -> list[dict]:
     return alerts
 
 async def send_telegram_alert(alert: dict):
+    if not BOT_TOKEN:
+        logging.error("BOT_TOKEN is empty! Add BOT_TOKEN in BotHost environment variables.")
+        return
+    if not CHAT_IDS:
+        logging.error("ALERT_CHAT_IDS is empty! Add ALERT_CHAT_IDS in BotHost environment variables.")
+        return
+
     sender_safe = html.escape(alert["sender"])
     subject_safe = html.escape(alert["subject"])
     preview_safe = html.escape(alert["preview"])
@@ -170,7 +180,7 @@ async def send_telegram_alert(alert: dict):
                 logging.error(f"Telegram send error: {e}")
 
 async def main():
-    logging.info("Mail security monitor started (INBOX + Spam)...")
+    logging.info(f"Monitor started. Token set: {bool(BOT_TOKEN)}, Chat IDs: {CHAT_IDS}")
     while True:
         try:
             alerts = await asyncio.to_thread(check_unseen_emails)
@@ -181,8 +191,8 @@ async def main():
             logging.error(f"IMAP connection error (retrying in 10s): {e}")
             await asyncio.sleep(10)
             continue
+
         await asyncio.sleep(15)
 
 if __name__ == "__main__":
     asyncio.run(main())
-
