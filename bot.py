@@ -90,7 +90,7 @@ def check_unseen_emails() -> list[dict]:
             return alerts
 
         for num in messages[0].split():
-            _, msg_data = mail.fetch(num, "(PEEK RFC822)")
+            _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
             for response_part in msg_data:
                 if isinstance(response_part, tuple):
                     msg = email.message_from_bytes(response_part[1])
