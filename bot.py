@@ -80,34 +80,55 @@ def extract_body(msg: email.message.Message) -> str:
     clean_text = re.sub(r"\s+", " ", body).strip()
     return clean_text[:300]
 
+def get_folders_to_check(mail: imaplib.IMAP4_SSL) -> list[str]:
+    folders = ["INBOX"]
+    status, folder_list = mail.list()
+    if status == "OK" and folder_list:
+        for item in folder_list:
+            decoded = item.decode("utf-8", errors="ignore")
+            if "\\Junk" in decoded or "Spam" in decoded or "Спам" in decoded:
+                parts = decoded.split(' "/" ')
+                if len(parts) > 1:
+                    folder_name = parts[-1].strip()
+                    if folder_name not in folders:
+                        folders.append(folder_name)
+    return folders
+
 def check_unseen_emails() -> list[dict]:
     alerts = []
     mail = imaplib.IMAP4_SSL(IMAP_SERVER)
     try:
         mail.login(EMAIL_LOGIN, EMAIL_PASSWORD)
-        mail.select("INBOX")
-        status, messages = mail.search(None, "UNSEEN")
-        if status != "OK" or not messages[0]:
-            return alerts
-
+        folders = get_folders_to_check(mail)
         fetch_query = "(BODY.PEEK" + "[" + "])"
-        for num in messages[0].split():
-            _, msg_data = mail.fetch(num, fetch_query)
-            for response_part in msg_data:
-                if isinstance(response_part, tuple):
-                    msg = email.message_from_bytes(response_part[1])
-                    subject = decode_mime_words(msg.get("Subject"))
-                    sender = decode_mime_words(msg.get("From"))
-                    preview = extract_body(msg)
 
-                    combined = f"{subject} {sender} {preview}".lower()
-                    if any(kw in combined for kw in KEYWORDS):
-                        alerts.append({
-                            "sender": sender,
-                            "subject": subject,
-                            "preview": preview,
-                        })
-                        mail.store(num, "+FLAGS", "\\Seen")
+        for folder in folders:
+            status, _ = mail.select(folder)
+            if status != "OK":
+                continue
+
+            status, messages = mail.search(None, "UNSEEN")
+            if status != "OK" or not messages[0]:
+                continue
+
+            for num in messages[0].split():
+                _, msg_data = mail.fetch(num, fetch_query)
+                for response_part in msg_data:
+                    if isinstance(response_part, tuple):
+                        msg = email.message_from_bytes(response_part[1])
+                        subject = decode_mime_words(msg.get("Subject"))
+                        sender = decode_mime_words(msg.get("From"))
+                        preview = extract_body(msg)
+
+                        combined = f"{subject} {sender} {preview}".lower()
+                        if any(kw in combined for kw in KEYWORDS):
+                            alerts.append({
+                                "folder": folder,
+                                "sender": sender,
+                                "subject": subject,
+                                "preview": preview,
+                            })
+                            mail.store(num, "+FLAGS", "\\Seen")
     finally:
         try:
             mail.close()
@@ -120,9 +141,11 @@ async def send_telegram_alert(alert: dict):
     sender_safe = html.escape(alert["sender"])
     subject_safe = html.escape(alert["subject"])
     preview_safe = html.escape(alert["preview"])
+    folder_safe = html.escape(alert["folder"])
 
     text = (
         "🚨 <b>SECURITY ALERT! Suspicious email detected!</b>\n\n"
+        f"<b>Folder:</b> {folder_safe}\n"
         f"<b>From:</b> <code>{sender_safe}</code>\n"
         f"<b>Subject:</b> {subject_safe}\n"
         f"<b>Preview:</b> {preview_safe}"
@@ -147,19 +170,19 @@ async def send_telegram_alert(alert: dict):
                 logging.error(f"Telegram send error: {e}")
 
 async def main():
-    logging.info("Mail security monitor started...")
+    logging.info("Mail security monitor started (INBOX + Spam)...")
     while True:
         try:
             alerts = await asyncio.to_thread(check_unseen_emails)
             for alert in alerts:
-                logging.warning(f"Alert triggered: {alert['subject']}")
+                logging.warning(f"Alert triggered from {alert['folder']}: {alert['subject']}")
                 await send_telegram_alert(alert)
         except Exception as e:
             logging.error(f"IMAP connection error (retrying in 10s): {e}")
             await asyncio.sleep(10)
             continue
-
         await asyncio.sleep(15)
 
 if __name__ == "__main__":
     asyncio.run(main())
+
