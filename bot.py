@@ -1,6 +1,7 @@
 import asyncio
 import email
 from email.header import decode_header
+import html
 import imaplib
 import logging
 import os
@@ -89,8 +90,9 @@ def check_unseen_emails() -> list[dict]:
         if status != "OK" or not messages[0]:
             return alerts
 
+        fetch_query = "(BODY.PEEK" + "[" + "])"
         for num in messages[0].split():
-            _, msg_data = mail.fetch(num, "(BODY.PEEK[])")
+            _, msg_data = mail.fetch(num, fetch_query)
             for response_part in msg_data:
                 if isinstance(response_part, tuple):
                     msg = email.message_from_bytes(response_part[1])
@@ -115,11 +117,15 @@ def check_unseen_emails() -> list[dict]:
     return alerts
 
 async def send_telegram_alert(alert: dict):
+    sender_safe = html.escape(alert["sender"])
+    subject_safe = html.escape(alert["subject"])
+    preview_safe = html.escape(alert["preview"])
+
     text = (
-        "🚨 **SECURITY ALERT! Suspicious email detected!**\n\n"
-        f"**From:** `{alert['sender']}`\n"
-        f"**Subject:** {alert['subject']}\n"
-        f"**Preview:** {alert['preview']}"
+        "🚨 <b>SECURITY ALERT! Suspicious email detected!</b>\n\n"
+        f"<b>From:</b> <code>{sender_safe}</code>\n"
+        f"<b>Subject:</b> {subject_safe}\n"
+        f"<b>Preview:</b> {preview_safe}"
     )
     tg_base = "https://api." + "telegram.org" + "/bot"
     api_url = f"{tg_base}{BOT_TOKEN}/sendMessage"
@@ -129,12 +135,14 @@ async def send_telegram_alert(alert: dict):
             payload = {
                 "chat_id": chat_id,
                 "text": text,
-                "parse_mode": "Markdown",
+                "parse_mode": "HTML",
             }
             try:
                 async with session.post(api_url, json=payload) as resp:
                     if resp.status != 200:
                         logging.error(f"Failed to send alert to {chat_id}: {await resp.text()}")
+                    else:
+                        logging.info(f"Alert successfully sent to {chat_id}")
             except Exception as e:
                 logging.error(f"Telegram send error: {e}")
 
