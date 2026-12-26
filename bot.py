@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timedelta
 import email
 from email.header import decode_header
 import html
@@ -27,21 +28,16 @@ logging.basicConfig(
     format="%(asctime)s - %(levelname)s - %(message)s"
 )
 
-KEYWORDS = [
+SEARCH_TERMS = [
     "tiktok",
     "new login",
-    "password changed",
+    "password",
     "security alert",
     "unusual activity",
-    "verification code",
+    "verification",
     "new device",
-    "phone number removed",
+    "phone number",
     "email changed",
-    "вход с нового устройства",
-    "новый вход",
-    "смена пароля",
-    "изменен пароль",
-    "код подтверждения",
 ]
 
 def decode_mime_words(s: str | None) -> str:
@@ -80,72 +76,80 @@ def extract_body(msg: email.message.Message) -> str:
     clean_text = re.sub(r"\s+", " ", body).strip()
     return clean_text[:300]
 
-def get_folders_to_check(mail: imaplib.IMAP4_SSL) -> list[str]:
-    folders = ["INBOX"]
-    status, folder_list = mail.list()
-    if status == "OK" and folder_list:
-        for item in folder_list:
-            decoded = item.decode("utf-8", errors="ignore")
-            if "\\Junk" in decoded or "Spam" in decoded or "Спам" in decoded:
-                parts = decoded.split(' "/" ')
-                if len(parts) > 1:
-                    folder_name = parts[-1].strip()
-                    if folder_name not in folders:
-                        folders.append(folder_name)
-    return folders
+class FastMailMonitor:
+    def __init__(self):
+        self.mail: imaplib.IMAP4_SSL | None = None
+        self.folders: list[str] = ["INBOX"]
 
-def check_unseen_emails() -> list[dict]:
-    alerts = []
-    mail = imaplib.IMAP4_SSL(IMAP_SERVER)
-    try:
-        mail.login(EMAIL_LOGIN, EMAIL_PASSWORD)
-        folders = get_folders_to_check(mail)
+    def connect(self):
+        self.disconnect()
+        self.mail = imaplib.IMAP4_SSL(IMAP_SERVER)
+        self.mail.login(EMAIL_LOGIN, EMAIL_PASSWORD)
+        self.folders = self._discover_folders()
+        logging.info(f"Connected to {IMAP_SERVER}. Monitoring folders: {self.folders}")
+
+    def disconnect(self):
+        if self.mail:
+            try:
+                self.mail.close()
+                self.mail.logout()
+            except Exception:
+                pass
+            self.mail = None
+
+    def _discover_folders(self) -> list[str]:
+        folders = ["INBOX"]
+        if not self.mail:
+            return folders
+        status, folder_list = self.mail.list()
+        if status == "OK" and folder_list:
+            for item in folder_list:
+                decoded = item.decode("utf-8", errors="ignore")
+                if "\\Junk" in decoded or "Spam" in decoded or "Спам" in decoded:
+                    parts = decoded.split(' "/" ')
+                    if len(parts) > 1:
+                        folder_name = parts[-1].strip()
+                        if folder_name not in folders:
+                            folders.append(folder_name)
+        return folders
+
+    def scan_once(self) -> list[dict]:
+        if not self.mail:
+            self.connect()
+
+        alerts = []
+        since_date = (datetime.utcnow() - timedelta(days=2)).strftime("%d-%b-%Y")
         fetch_query = "(BODY.PEEK" + "[" + "])"
 
-        for folder in folders:
-            status, _ = mail.select(folder)
+        for folder in self.folders:
+            status, _ = self.mail.select(folder)
             if status != "OK":
                 continue
 
-            status, messages = mail.search(None, "UNSEEN")
-            if status != "OK" or not messages[0]:
-                continue
+            matched_ids: set[bytes] = set()
+            for term in SEARCH_TERMS:
+                status, data = self.mail.search(None, "UNSEEN", "SINCE", since_date, "TEXT", f'"{term}"')
+                if status == "OK" and data and data[0]:
+                    matched_ids.update(data[0].split())
 
-            nums = messages[0].split()[-15:]
-            logging.info(f"Checking latest {len(nums)} unseen email(s) in {folder}")
-
-            for num in nums:
-                _, msg_data = mail.fetch(num, fetch_query)
+            for num in sorted(matched_ids):
+                _, msg_data = self.mail.fetch(num, fetch_query)
                 for response_part in msg_data:
                     if isinstance(response_part, tuple):
                         msg = email.message_from_bytes(response_part[1])
-                        subject = decode_mime_words(msg.get("Subject"))
-                        sender = decode_mime_words(msg.get("From"))
-                        preview = extract_body(msg)
+                        alerts.append({
+                            "folder": folder,
+                            "sender": decode_mime_words(msg.get("From")),
+                            "subject": decode_mime_words(msg.get("Subject")),
+                            "preview": extract_body(msg),
+                        })
+                        self.mail.store(num, "+FLAGS", "\\Seen")
 
-                        combined = f"{subject} {sender} {preview}".lower()
-                        if any(kw in combined for kw in KEYWORDS):
-                            alerts.append({
-                                "folder": folder,
-                                "sender": sender,
-                                "subject": subject,
-                                "preview": preview,
-                            })
-                            mail.store(num, "+FLAGS", "\\Seen")
-    finally:
-        try:
-            mail.close()
-            mail.logout()
-        except Exception:
-            pass
-    return alerts
+        return alerts
 
 async def send_telegram_alert(alert: dict):
-    if not BOT_TOKEN:
-        logging.error("BOT_TOKEN is empty!")
-        return
-    if not CHAT_IDS:
-        logging.error("ALERT_CHAT_IDS is empty!")
+    if not BOT_TOKEN or not CHAT_IDS:
+        logging.error("BOT_TOKEN or ALERT_CHAT_IDS is missing!")
         return
 
     sender_safe = html.escape(alert["sender"])
@@ -175,24 +179,26 @@ async def send_telegram_alert(alert: dict):
                     if resp.status != 200:
                         logging.error(f"Failed to send alert to {chat_id}: {await resp.text()}")
                     else:
-                        logging.info(f"Alert successfully sent to {chat_id}")
+                        logging.info(f"Alert sent to {chat_id}: {alert['subject']}")
             except Exception as e:
                 logging.error(f"Telegram send error: {e}")
 
 async def main():
-    logging.info(f"Monitor started. Token set: {bool(BOT_TOKEN)}, Chat IDs: {CHAT_IDS}")
+    logging.info(f"Fast monitor started. Token set: {bool(BOT_TOKEN)}, Chat IDs: {CHAT_IDS}")
+    monitor = FastMailMonitor()
+
     while True:
         try:
-            alerts = await asyncio.to_thread(check_unseen_emails)
+            alerts = await asyncio.to_thread(monitor.scan_once)
             for alert in alerts:
-                logging.warning(f"Alert triggered from {alert['folder']}: {alert['subject']}")
                 await send_telegram_alert(alert)
         except Exception as e:
-            logging.error(f"IMAP connection error (retrying in 10s): {e}")
-            await asyncio.sleep(10)
+            logging.error(f"IMAP error ({e}), reconnecting in 5s...")
+            monitor.disconnect()
+            await asyncio.sleep(5)
             continue
 
-        await asyncio.sleep(15)
+        await asyncio.sleep(5)
 
 if __name__ == "__main__":
     asyncio.run(main())
